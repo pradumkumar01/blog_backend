@@ -1,29 +1,21 @@
-const express = require('express');
-const dotenv =require('dotenv');
-const cors = require('cors');
-const connectDB = require('./config/db');
+const dotenv = require('dotenv');
 
 dotenv.config();
-connectDB();
 
-const app = express();
+const { validateEnv } = require('./config/env');
+const connectDB = require('./config/db');
+const app = require('./app');
 
-// Middlewares
-app.use(express.json());
-app.use(cors());
+const env = validateEnv();
+connectDB(env.MONGO_URI);
 
-// Routes
-app.use("/api/blogs", require("./routes/blogRoutes"));
-
-
-// Default Route
-app.get("/",(req,res)=>{
-  res.send("Blog API Running Successfully");
+const server = app.listen(env.PORT, () => {
+  console.log(`Server running in ${env.NODE_ENV} mode on port ${env.PORT}`);
 });
 
-// Server
-const PORT = process.env.PORT || 5000;
-
-app.listen(PORT, ()=>{
-  console.log(`Server is running on port ${PORT}`);
+process.on('unhandledRejection', (err) => {
+  console.error('Unhandled Rejection:', err.message);
+  server.close(() => process.exit(1));
 });
+
+module.exports = server;

@@ -1,97 +1,325 @@
-const Blog = require("../models/blogModel");
+const Blog = require('../models/blogModel');
+const Comment = require('../models/commentModel');
+const AppError = require('../utils/AppError');
+const { sendSuccess } = require('../utils/apiResponse');
+const { saveBlogImage, deleteBlogImage } = require('../utils/imageStorage');
 
-//Get All Blogs
-const getAllBlogs = async(req, res)=>{
-  try{
-    const blogs = await Blog.find().sort({createdAt: -1});
+const AUTHOR_POPULATE_FIELDS = 'name bio avatar role';
 
-    res.status(200).json({
-      success: true,
-      count: blogs.length,
-      message : "Bloig fetched successfully",
-      data : blogs,
-    });
+const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-  }catch(error){
-    res.status(500).json(
-      {
-        success : false,
-        message : "Falied to fetch blogs",
-        error : error.message,
-      }
-    );
+const normalizeTags = (tags) => {
+  if (!tags) return [];
+  const rawList = Array.isArray(tags) ? tags : String(tags).split(',');
+  return [...new Set(rawList.map((t) => String(t).trim().toLowerCase()).filter(Boolean))];
 };
-}
 
-//Get Single Blog
-const getSingleBlog = async(req, res)=>{
-  try{
-    const blog = await Blog.findById(req.params.id);
+const formatBlogWithLikeState = (blogDoc, currentUserId) => {
+  const blog = typeof blogDoc.toJSON === 'function' ? blogDoc.toJSON() : { ...blogDoc };
+  const likesArray = Array.isArray(blog.likes) ? blog.likes : [];
+  const isLiked = currentUserId
+    ? likesArray.some((id) => id.toString() === currentUserId.toString())
+    : false;
+  delete blog.likes;
+  return {
+    ...blog,
+    totalLikes: blog.likesCount ?? likesArray.length,
+    isLiked,
+  };
+};
 
-    if(!blog){
-      return res.status(404).json({
-        success: false,
-        message: "Blog not found",
-      });
-    }
-
-    res.status(200).json({
-      success: true,
-      message: "Blog fetched successfully",
-      data : blog,
-    });
-  }
-  catch(error){
-    res.status(500).json({
-      success: false,
-      message: "Falied to fetch blog",
-      error: error.message,
-    });
-  }
-}
-
-//Create Blog 
-const createBlog = async(req,res)=>{
-  try{
+/**
+ * GET /api/blogs
+ * Lists blogs with pagination, search, filtering, and sorting.
+ */
+const getAllBlogs = async (req, res, next) => {
+  try {
     const {
-      title,
-      description,
-      author,
-      image,
+      page = 1,
+      limit = 10,
+      search,
       category,
+      author,
       tags,
+      sort = 'newest',
+    } = req.query;
 
-    }=req.body;
+    const pageNum = Number(page);
+    const limitNum = Number(limit);
+    const filter = {};
 
-    //Validation
-    if(!title || !description || !author){
-      return res.status(400).json({
-        success : false,
-        message : "Title, description and author are required",
-      });
+    if (search) {
+      const safeRegex = new RegExp(escapeRegex(search), 'i');
+      filter.$or = [{ title: safeRegex }, { description: safeRegex }];
     }
 
-    const newBlog = await Blog.create({
-      title,
-      description,
-      author,
-      image,
-      category,
-      tags,
-    });
+    if (category) {
+      filter.category = category.toLowerCase();
+    }
 
-    res.status(201).json({
-      success: true,
-      message: "Blog created successfully",
-      data : newBlog,
+    if (author) {
+      filter.author = author;
+    }
+
+    if (tags) {
+      const tagList = normalizeTags(tags);
+      if (tagList.length > 0) {
+        filter.tags = { $in: tagList };
+      }
+    }
+
+    let sortOption = { createdAt: -1 };
+    if (sort === 'oldest') {
+      sortOption = { createdAt: 1 };
+    } else if (sort === 'popular' || sort === 'popularity') {
+      sortOption = { likesCount: -1, createdAt: -1 };
+    }
+
+    const skip = (pageNum - 1) * limitNum;
+
+    const [blogs, totalBlogs] = await Promise.all([
+      Blog.find(filter)
+        .populate('author', AUTHOR_POPULATE_FIELDS)
+        .sort(sortOption)
+        .skip(skip)
+        .limit(limitNum),
+      Blog.countDocuments(filter),
+    ]);
+
+    const totalPages = Math.ceil(totalBlogs / limitNum) || 0;
+    const currentUserId = req.user?._id;
+    const formattedBlogs = blogs.map((b) => formatBlogWithLikeState(b, currentUserId));
+
+    return sendSuccess(res, 200, 'Blogs fetched successfully', formattedBlogs, {
+      totalBlogs,
+      currentPage: pageNum,
+      totalPages,
+      limit: limitNum,
+      hasNextPage: pageNum < totalPages,
+      hasPreviousPage: pageNum > 1,
     });
+  } catch (error) {
+    return next(error);
   }
-  catch(error){
-    res.status(500).json({
-      success: false,
-      message : "Failed to create  blog",
-      error: error.message,
+};
+
+/**
+ * GET /api/blogs/:id
+ * Fetches a single blog by ID with populated author and like status.
+ */
+const getSingleBlog = async (req, res, next) => {
+  try {
+    const blog = await Blog.findById(req.params.id).populate('author', AUTHOR_POPULATE_FIELDS);
+    if (!blog) {
+      return next(new AppError('Blog not found', 404));
+    }
+
+    const formatted = formatBlogWithLikeState(blog, req.user?._id);
+    return sendSuccess(res, 200, 'Blog fetched successfully', formatted);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * POST /api/blogs
+ * Creates a new blog owned by the authenticated user.
+ */
+const createBlog = async (req, res, next) => {
+  try {
+    const { title, description, category, tags } = req.body;
+
+    let imageData = { url: '', publicId: '' };
+    if (req.file) {
+      imageData = await saveBlogImage(req.file);
+    }
+
+    let blog;
+    try {
+      blog = await Blog.create({
+        title,
+        description,
+        author: req.user._id,
+        image: imageData.url,
+        imagePublicId: imageData.publicId,
+        category: category || 'general',
+        tags: normalizeTags(tags),
+      });
+    } catch (dbErr) {
+      if (imageData.publicId) {
+        await deleteBlogImage(imageData.publicId).catch(() => {});
+      }
+      throw dbErr;
+    }
+
+    await blog.populate('author', AUTHOR_POPULATE_FIELDS);
+
+    return sendSuccess(
+      res,
+      201,
+      'Blog created successfully',
+      formatBlogWithLikeState(blog, req.user._id)
+    );
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * PUT /api/blogs/:id
+ * Updates an existing blog (owner or admin only), replacing image if a new one is uploaded.
+ */
+const updateBlog = async (req, res, next) => {
+  try {
+    const blog = await Blog.findById(req.params.id).select('+imagePublicId');
+    if (!blog) {
+      return next(new AppError('Blog not found', 404));
+    }
+
+    const isOwner = blog.author.toString() === req.user._id.toString();
+    const isAdmin = req.user.role === 'admin';
+    if (!isOwner && !isAdmin) {
+      return next(new AppError('You do not have permission to update this blog', 403));
+    }
+
+    const { title, description, category, tags } = req.body;
+    const hasBodyUpdates =
+      title !== undefined ||
+      description !== undefined ||
+      category !== undefined ||
+      tags !== undefined;
+
+    if (!hasBodyUpdates && !req.file) {
+      return next(new AppError('Please provide at least one field or image to update', 400));
+    }
+
+    let newlyUploaded = null;
+    const oldPublicId = blog.imagePublicId;
+    if (req.file) {
+      newlyUploaded = await saveBlogImage(req.file);
+      blog.image = newlyUploaded.url;
+      blog.imagePublicId = newlyUploaded.publicId;
+    }
+
+    if (title !== undefined) blog.title = title;
+    if (description !== undefined) blog.description = description;
+    if (category !== undefined) blog.category = category;
+    if (tags !== undefined) blog.tags = normalizeTags(tags);
+
+    try {
+      await blog.save();
+    } catch (dbErr) {
+      if (newlyUploaded?.publicId) {
+        await deleteBlogImage(newlyUploaded.publicId).catch(() => {});
+      }
+      throw dbErr;
+    }
+
+    if (newlyUploaded && oldPublicId) {
+      await deleteBlogImage(oldPublicId);
+    }
+    await blog.populate('author', AUTHOR_POPULATE_FIELDS);
+
+    return sendSuccess(
+      res,
+      200,
+      'Blog updated successfully',
+      formatBlogWithLikeState(blog, req.user._id)
+    );
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * DELETE /api/blogs/:id
+ * Deletes a blog (owner or admin only) along with its image and comments.
+ */
+const deleteBlog = async (req, res, next) => {
+  try {
+    const blog = await Blog.findById(req.params.id).select('+imagePublicId');
+    if (!blog) {
+      return next(new AppError('Blog not found', 404));
+    }
+
+    const isOwner = blog.author.toString() === req.user._id.toString();
+    const isAdmin = req.user.role === 'admin';
+    if (!isOwner && !isAdmin) {
+      return next(new AppError('You do not have permission to delete this blog', 403));
+    }
+
+    if (blog.imagePublicId) {
+      await deleteBlogImage(blog.imagePublicId);
+    }
+
+    await Comment.deleteMany({ blog: blog._id });
+    await blog.deleteOne();
+
+    return sendSuccess(res, 200, 'Blog deleted successfully');
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * POST /api/blogs/:id/like
+ * Atomically likes a blog and prevents duplicate likes.
+ */
+const likeBlog = async (req, res, next) => {
+  try {
+    const userId = req.user._id;
+    const updated = await Blog.findOneAndUpdate(
+      { _id: req.params.id, likes: { $ne: userId } },
+      { $addToSet: { likes: userId }, $inc: { likesCount: 1 } },
+      { returnDocument: 'after' }
+    );
+
+    if (!updated) {
+      const exists = await Blog.exists({ _id: req.params.id });
+      if (!exists) {
+        return next(new AppError('Blog not found', 404));
+      }
+      return next(new AppError('You have already liked this blog', 400));
+    }
+
+    return sendSuccess(res, 200, 'Blog liked successfully', {
+      blogId: updated._id,
+      totalLikes: updated.likesCount,
+      isLiked: true,
     });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * POST /api/blogs/:id/unlike
+ * Atomically removes the current user's like from a blog.
+ */
+const unlikeBlog = async (req, res, next) => {
+  try {
+    const userId = req.user._id;
+    const updated = await Blog.findOneAndUpdate(
+      { _id: req.params.id, likes: userId },
+      { $pull: { likes: userId }, $inc: { likesCount: -1 } },
+      { returnDocument: 'after' }
+    );
+
+    if (!updated) {
+      const exists = await Blog.exists({ _id: req.params.id });
+      if (!exists) {
+        return next(new AppError('Blog not found', 404));
+      }
+      return next(new AppError('You have not liked this blog', 400));
+    }
+
+    return sendSuccess(res, 200, 'Blog unliked successfully', {
+      blogId: updated._id,
+      totalLikes: updated.likesCount,
+      isLiked: false,
+    });
+  } catch (error) {
+    return next(error);
   }
 };
 
@@ -99,4 +327,8 @@ module.exports = {
   getAllBlogs,
   getSingleBlog,
   createBlog,
-}
+  updateBlog,
+  deleteBlog,
+  likeBlog,
+  unlikeBlog,
+};

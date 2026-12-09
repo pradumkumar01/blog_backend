@@ -1,0 +1,77 @@
+const express = require('express');
+const cors = require('cors');
+const helmet = require('helmet');
+const { sanitizeInput, apiLimiter, authLimiter } = require('./middleware/securityMiddleware');
+const { notFoundHandler, errorHandler } = require('./middleware/errorMiddleware');
+const { UPLOADS_DIR } = require('./utils/imageStorage');
+const { sendSuccess } = require('./utils/apiResponse');
+
+const authRoutes = require('./routes/authRoutes');
+const userRoutes = require('./routes/userRoutes');
+const blogRoutes = require('./routes/blogRoutes');
+const { commentRouter } = require('./routes/commentRoutes');
+
+const app = express();
+
+// Trust first proxy in production for accurate rate-limiting IP detection
+if (process.env.NODE_ENV === 'production') {
+  app.set('trust proxy', 1);
+}
+
+// Security HTTP headers (allow cross-origin image loading for frontend apps)
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  })
+);
+
+// CORS configuration from environment variable
+const allowedOrigins = (process.env.CORS_ORIGIN || '*')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: allowedOrigins.includes('*') ? '*' : allowedOrigins,
+    credentials: !allowedOrigins.includes('*'),
+  })
+);
+
+// Request body size limits
+app.use(express.json({ limit: '100kb' }));
+app.use(express.urlencoded({ extended: true, limit: '100kb' }));
+
+// Input sanitization (NoSQL injection & XSS)
+app.use(sanitizeInput);
+
+// Serve local uploaded images safely when using local storage
+app.use('/uploads', express.static(UPLOADS_DIR));
+
+// Rate limiting
+app.use('/api', apiLimiter);
+app.use('/api/auth', authLimiter);
+
+// Health check & root route
+app.get('/', (_req, res) => {
+  sendSuccess(res, 200, 'Blog API Running Successfully');
+});
+
+app.get('/api/health', (_req, res) => {
+  sendSuccess(res, 200, 'API is healthy', {
+    status: 'ok',
+    uptime: process.uptime(),
+  });
+});
+
+// API Routes
+app.use('/api/auth', authRoutes);
+app.use('/api/users', userRoutes);
+app.use('/api/blogs', blogRoutes);
+app.use('/api/comments', commentRouter);
+
+// 404 and centralized error handling
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+module.exports = app;

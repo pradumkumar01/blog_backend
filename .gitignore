@@ -26,3 +26,7 @@ logs/
 # Build output
 dist/
 build/
+
+# Uploads and test coverage
+uploads/
+coverage/

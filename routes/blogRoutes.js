@@ -1,19 +1,49 @@
 const express = require('express');
-const router = express.Router();
-
 const {
   getAllBlogs,
   getSingleBlog,
   createBlog,
-}= require("../controllers/blogController");
+  updateBlog,
+  deleteBlog,
+  likeBlog,
+  unlikeBlog,
+} = require('../controllers/blogController');
+const { protect, optionalAuth } = require('../middleware/authMiddleware');
+const { uploadBlogImage } = require('../middleware/uploadMiddleware');
+const { sanitizeInput } = require('../middleware/securityMiddleware');
+const { validate, validateObjectId } = require('../middleware/validationMiddleware');
+const {
+  createBlogSchema,
+  updateBlogSchema,
+  listBlogsQuerySchema,
+} = require('../validators/blogValidator');
+const { blogCommentRouter } = require('./commentRoutes');
 
-// Get All Blogs
-router.get("/getAllBlogs",getAllBlogs);
+const router = express.Router();
 
-// Get Single Blog
-router.get("/getAllBlogs/:id",getSingleBlog);
+// Nested comment routes: /api/blogs/:blogId/comments
+router.use('/:blogId/comments', blogCommentRouter);
 
-// Create Blog
-router.post("/create",createBlog);
+// Public listing & detail routes (with optional auth to populate isLiked)
+router.get('/', optionalAuth, validate(listBlogsQuerySchema, 'query'), getAllBlogs);
+router.get('/:id', optionalAuth, validateObjectId('id'), getSingleBlog);
+
+// Authenticated blog management routes (sanitizeInput runs after Multer parses multipart fields)
+router.post('/', protect, uploadBlogImage, sanitizeInput, validate(createBlogSchema), createBlog);
+router.put(
+  '/:id',
+  protect,
+  validateObjectId('id'),
+  uploadBlogImage,
+  sanitizeInput,
+  validate(updateBlogSchema),
+  updateBlog
+);
+router.delete('/:id', protect, validateObjectId('id'), deleteBlog);
+
+// Like & unlike routes
+router.post('/:id/like', protect, validateObjectId('id'), likeBlog);
+router.post('/:id/unlike', protect, validateObjectId('id'), unlikeBlog);
+router.delete('/:id/like', protect, validateObjectId('id'), unlikeBlog);
 
 module.exports = router;
