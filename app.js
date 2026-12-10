@@ -64,6 +64,8 @@ app.get('/api/health', (_req, res) => {
   sendSuccess(res, 200, 'API is healthy', {
     status: 'ok',
     uptime: process.uptime(),
+    database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
+    mongoUriConfigured: Boolean(process.env.MONGO_URI),
   });
 });
 
