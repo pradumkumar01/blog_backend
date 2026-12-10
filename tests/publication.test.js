@@ -263,4 +263,119 @@ describe('Multi-Publication Platform API & Migration', () => {
     const rb = await rollbackPublications({ logger: silentLogger });
     expect(rb.rolledBack).toBe(2);
   });
+
+  it('enforces strict 4-publication isolation across queries, search, stats, updates, and author spoofing', async () => {
+    const { user: u1, token: t1 } = await registerUser('iso1@example.com', 'Iso One');
+    const { user: u2, token: t2 } = await registerUser('iso2@example.com', 'Iso Two');
+
+    // Empty publication stats check
+    const emptyStats = await request(app).get('/api/publications/food/stats');
+    expect(emptyStats.status).toBe(200);
+    expect(emptyStats.body.data).toMatchObject({
+      publication: 'food',
+      totalArticles: 0,
+      totalPublishedArticles: 0,
+      totalLikes: 0,
+      totalAuthors: 0,
+      latestPublicationDate: null,
+    });
+
+    // Simulated DB failure on stats endpoint
+    const aggSpy = jest.spyOn(Blog, 'aggregate').mockRejectedValueOnce(new Error('Stats DB error'));
+    const statsErr = await request(app).get('/api/publications/food/stats');
+    expect(statsErr.status).toBe(500);
+    expect(statsErr.body.success).toBe(false);
+    aggSpy.mockRestore();
+
+    // Create one article in each of the 4 publications; attempt author spoofing on travel
+    const travelRes = await request(app)
+      .post('/api/blogs')
+      .set('Authorization', `Bearer ${t1}`)
+      .send({
+        title: 'Kyoto Temples',
+        description: 'Exploring historic temples in Kyoto.',
+        content: 'UniqueKeywordRamenInContent is not food here, just travel notes.',
+        publication: 'travel',
+        category: 'destinations',
+        tags: ['japan'],
+        author: u2._id,
+      });
+    expect(travelRes.status).toBe(201);
+    expect(travelRes.body.data.author._id).toBe(u1._id);
+
+    await request(app)
+      .post('/api/blogs')
+      .set('Authorization', `Bearer ${t2}`)
+      .send({
+        title: 'Miso Ramen Bowl',
+        description: 'Warm miso broth with noodles.',
+        content: 'Simmer UniqueKeywordRamenInContent broth with miso paste.',
+        publication: 'food',
+        category: 'recipes',
+        tags: ['japan'],
+      });
+
+    await request(app)
+      .post('/api/blogs')
+      .set('Authorization', `Bearer ${t1}`)
+      .send({
+        title: 'Sun Salutation Flow',
+        description: 'Energizing morning asana sequence.',
+        content: 'Step through Surya Namaskar with steady breath.',
+        publication: 'yoga',
+        category: 'asanas',
+        tags: ['morning'],
+      });
+
+    await request(app)
+      .post('/api/blogs')
+      .set('Authorization', `Bearer ${t2}`)
+      .send({
+        title: 'Flutter Navigation',
+        description: 'Routing in Flutter apps.',
+        content: 'Using GoRouter in production Flutter projects.',
+        publication: 'tech',
+        category: 'flutter',
+        tags: ['mobile'],
+      });
+
+    // Each publication feed returns only its own articles
+    for (const pub of ['travel', 'food', 'yoga', 'tech']) {
+      const feed = await request(app).get(`/api/blogs?publication=${pub}`);
+      expect(feed.status).toBe(200);
+      expect(feed.body.data.length).toBe(1);
+      expect(feed.body.data[0].publication).toBe(pub);
+      expect(feed.body.pagination.totalBlogs).toBe(1);
+    }
+
+    // Cross-publication category query returns 0 results (no Tech leakage into Travel)
+    const crossCat = await request(app).get('/api/blogs?publication=travel&category=flutter');
+    expect(crossCat.status).toBe(200);
+    expect(crossCat.body.data).toEqual([]);
+    expect(crossCat.body.pagination.totalBlogs).toBe(0);
+
+    // Search in content isolated to food
+    const contentSearch = await request(app).get(
+      '/api/blogs?publication=food&search=UniqueKeywordRamenInContent'
+    );
+    expect(contentSearch.status).toBe(200);
+    expect(contentSearch.body.data.length).toBe(1);
+    expect(contentSearch.body.data[0].publication).toBe('food');
+
+    // Update publication without matching category is rejected; valid pair succeeds
+    const travelId = travelRes.body.data._id;
+    const badUpdate = await request(app)
+      .put(`/api/blogs/${travelId}`)
+      .set('Authorization', `Bearer ${t1}`)
+      .send({ publication: 'tech' });
+    expect(badUpdate.status).toBe(400);
+
+    const goodUpdate = await request(app)
+      .put(`/api/blogs/${travelId}`)
+      .set('Authorization', `Bearer ${t1}`)
+      .send({ publication: 'tech', category: 'node-js' });
+    expect(goodUpdate.status).toBe(200);
+    expect(goodUpdate.body.data.publication).toBe('tech');
+    expect(goodUpdate.body.data.category).toBe('node-js');
+  });
 });
