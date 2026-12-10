@@ -1,6 +1,8 @@
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
+const mongoose = require('mongoose');
+const connectDB = require('./config/db');
 const { sanitizeInput, apiLimiter, authLimiter } = require('./middleware/securityMiddleware');
 const { notFoundHandler, errorHandler } = require('./middleware/errorMiddleware');
 const { UPLOADS_DIR } = require('./utils/imageStorage');
@@ -63,6 +65,19 @@ app.get('/api/health', (_req, res) => {
     status: 'ok',
     uptime: process.uptime(),
   });
+});
+
+// Ensure MongoDB is connected in serverless environments (e.g. Vercel) where app.js is the entry point
+app.use('/api', async (_req, _res, next) => {
+  if (process.env.NODE_ENV === 'test' || mongoose.connection.readyState === 1) {
+    return next();
+  }
+  try {
+    await connectDB(process.env.MONGO_URI);
+    return next();
+  } catch (err) {
+    return next(err);
+  }
 });
 
 // API Routes

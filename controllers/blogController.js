@@ -6,9 +6,9 @@ const { saveBlogImage, deleteBlogImage } = require('../utils/imageStorage');
 const { calculateReadingTime } = require('../utils/readingTime');
 const {
   getPublication,
-  isValidCategoryForPublication,
   normalizeSlug,
 } = require('../config/publications');
+const { isActiveCategoryForPublication } = require('../utils/categoryService');
 
 const AUTHOR_POPULATE_FIELDS = 'name bio avatar role';
 
@@ -18,6 +18,44 @@ const normalizeTags = (tags) => {
   if (!tags) return [];
   const rawList = Array.isArray(tags) ? tags : String(tags).split(',');
   return [...new Set(rawList.map((t) => String(t).trim().toLowerCase()).filter(Boolean))];
+};
+
+const normalizeRecipe = (rawRecipe) => {
+  if (rawRecipe === undefined) return undefined;
+  if (rawRecipe === null || rawRecipe === '') return null;
+  const parsed = typeof rawRecipe === 'string' ? JSON.parse(rawRecipe) : rawRecipe;
+  if (!parsed || typeof parsed !== 'object') return null;
+
+  const prep =
+    parsed.preparationTime !== undefined ? Number(parsed.preparationTime) : undefined;
+  const cook =
+    parsed.cookingTime !== undefined ? Number(parsed.cookingTime) : undefined;
+  const total =
+    parsed.totalTime !== undefined
+      ? Number(parsed.totalTime)
+      : prep !== undefined || cook !== undefined
+        ? (prep || 0) + (cook || 0)
+        : undefined;
+
+  return {
+    ...(prep !== undefined ? { preparationTime: prep } : {}),
+    ...(cook !== undefined ? { cookingTime: cook } : {}),
+    ...(total !== undefined ? { totalTime: total } : {}),
+    ...(parsed.servings !== undefined ? { servings: Number(parsed.servings) } : {}),
+    ...(parsed.difficulty ? { difficulty: String(parsed.difficulty).toLowerCase() } : {}),
+    ingredients: Array.isArray(parsed.ingredients)
+      ? parsed.ingredients.map((ing) => ({
+          name: String(ing.name).trim(),
+          quantity: ing.quantity ? String(ing.quantity).trim() : '',
+        }))
+      : [],
+    instructions: Array.isArray(parsed.instructions)
+      ? parsed.instructions.map((inst, idx) => ({
+          step: inst.step ? Number(inst.step) : idx + 1,
+          description: String(inst.description).trim(),
+        }))
+      : [],
+  };
 };
 
 const formatBlogResponse = (blogDoc, currentUserId) => {
@@ -196,10 +234,27 @@ const getSingleBlog = async (req, res, next) => {
  */
 const createBlog = async (req, res, next) => {
   try {
-    const { title, description, content, publication, category, tags } = req.body;
+    const { title, description, content, publication, category, tags, recipe } = req.body;
     const normalizedPub = normalizeSlug(publication);
+    const normalizedCategory = normalizeSlug(category);
+    const normalizedRecipe = normalizeRecipe(recipe);
 
     ensureAuthorPublicationPermission(req.user, normalizedPub);
+
+    const isValidCat = await isActiveCategoryForPublication(
+      normalizedPub,
+      normalizedCategory
+    );
+    if (!isValidCat) {
+      return next(
+        new AppError('Validation failed', 400, [
+          {
+            field: 'category',
+            message: `Category '${normalizedCategory}' is not valid for publication '${normalizedPub}'`,
+          },
+        ])
+      );
+    }
 
     let imageData = { url: '', publicId: '' };
     if (req.file) {
@@ -218,6 +273,7 @@ const createBlog = async (req, res, next) => {
         imagePublicId: imageData.publicId,
         category: normalizeSlug(category),
         tags: normalizeTags(tags),
+        ...(normalizedRecipe ? { recipe: normalizedRecipe } : {}),
       });
     } catch (dbErr) {
       if (imageData.publicId) {
@@ -256,14 +312,15 @@ const updateBlog = async (req, res, next) => {
       return next(new AppError('You do not have permission to update this blog', 403));
     }
 
-    const { title, description, content, publication, category, tags } = req.body;
+    const { title, description, content, publication, category, tags, recipe } = req.body;
     const hasBodyUpdates =
       title !== undefined ||
       description !== undefined ||
       content !== undefined ||
       publication !== undefined ||
       category !== undefined ||
-      tags !== undefined;
+      tags !== undefined ||
+      recipe !== undefined;
 
     if (!hasBodyUpdates && !req.file) {
       return next(new AppError('Please provide at least one field or image to update', 400));
@@ -278,7 +335,7 @@ const updateBlog = async (req, res, next) => {
       ensureAuthorPublicationPermission(req.user, effectivePublication);
     }
 
-    if (!isValidCategoryForPublication(effectivePublication, effectiveCategory)) {
+    if (!(await isActiveCategoryForPublication(effectivePublication, effectiveCategory))) {
       return next(
         new AppError('Validation failed', 400, [
           {
@@ -303,6 +360,10 @@ const updateBlog = async (req, res, next) => {
     blog.publication = effectivePublication;
     blog.category = effectiveCategory;
     if (tags !== undefined) blog.tags = normalizeTags(tags);
+    if (recipe !== undefined) {
+      const normalizedRecipe = normalizeRecipe(recipe);
+      blog.recipe = normalizedRecipe === null ? undefined : normalizedRecipe;
+    }
 
     try {
       await blog.save();

@@ -378,4 +378,144 @@ describe('Multi-Publication Platform API & Migration', () => {
     expect(goodUpdate.body.data.publication).toBe('tech');
     expect(goodUpdate.body.data.category).toBe('node-js');
   });
+
+  it('supports admin category CRUD, prevents duplicates, enforces RBAC, and blocks unsafe deletion', async () => {
+    const { token: userToken } = await registerUser('catuser@example.com', 'Normal User');
+
+    await User.create({
+      name: 'Cat Admin',
+      email: 'catadmin@example.com',
+      password: 'AdminPassword1',
+      role: 'admin',
+    });
+    const adminLogin = await request(app).post('/api/auth/login').send({
+      email: 'catadmin@example.com',
+      password: 'AdminPassword1',
+    });
+    const adminToken = adminLogin.body.data.token;
+
+    // Non-admin cannot create category
+    const forbidden = await request(app)
+      .post('/api/publications/travel/categories')
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ name: 'Solo Travel' });
+    expect(forbidden.status).toBe(403);
+
+    // Admin creates a new category
+    const created = await request(app)
+      .post('/api/publications/travel/categories')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Solo Travel' });
+    expect(created.status).toBe(201);
+    expect(created.body.data.slug).toBe('solo-travel');
+    const catId = created.body.data._id;
+
+    // Duplicate name or slug in same publication is rejected
+    const dup = await request(app)
+      .post('/api/publications/travel/categories')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'solo travel' });
+    expect(dup.status).toBe(409);
+
+    // Article created with new category succeeds
+    const blogRes = await request(app)
+      .post('/api/blogs')
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({
+        title: 'Solo Backpacking in Peru',
+        description: 'A practical solo travel guide for Peru.',
+        content: 'Safety, hostels, and bus routes across Cusco and Lima.',
+        publication: 'travel',
+        category: 'solo-travel',
+      });
+    expect(blogRes.status).toBe(201);
+
+    // Deleting category with dependent articles fails with 409
+    const unsafeDelete = await request(app)
+      .delete(`/api/publications/travel/categories/${catId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(unsafeDelete.status).toBe(409);
+
+    // Reassigning & deleting succeeds and updates the article
+    const safeDelete = await request(app)
+      .delete(`/api/publications/travel/categories/${catId}?reassignTo=destinations`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(safeDelete.status).toBe(200);
+    expect(safeDelete.body.data.reassignedArticles).toBe(1);
+
+    const updatedBlog = await request(app).get(`/api/blogs/${blogRes.body.data._id}`);
+    expect(updatedBlog.body.data.category).toBe('destinations');
+
+    // Deactivating a category blocks new articles in that category
+    const catsRes = await request(app).get('/api/publications/yoga/categories');
+    const meditationCat = catsRes.body.data.categoryDetails.find(
+      (c) => c.slug === 'meditation'
+    );
+    const deactivateRes = await request(app)
+      .put(`/api/publications/yoga/categories/${meditationCat._id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ isActive: false });
+    expect(deactivateRes.status).toBe(200);
+
+    const blockedPost = await request(app)
+      .post('/api/blogs')
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({
+        title: 'Blocked Meditation Post',
+        description: 'Should fail because meditation is inactive.',
+        content: 'Content for inactive category check.',
+        publication: 'yoga',
+        category: 'meditation',
+      });
+    expect(blockedPost.status).toBe(400);
+  });
+
+  it('supports optional structured recipe metadata on food articles and rejects invalid recipe payloads', async () => {
+    const { token } = await registerUser('chef@example.com', 'Chef');
+
+    const recipeRes = await request(app)
+      .post('/api/blogs')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        title: 'Classic Cardamom Pancakes',
+        description: 'Fluffy morning pancakes infused with freshly ground cardamom.',
+        content: 'Whisk dry ingredients, fold in wet ingredients, and cook on a warm griddle.',
+        publication: 'food',
+        category: 'breakfast',
+        recipe: {
+          preparationTime: 10,
+          cookingTime: 15,
+          servings: 4,
+          difficulty: 'easy',
+          ingredients: [
+            { name: 'Flour', quantity: '2 cups' },
+            { name: 'Milk', quantity: '1 cup' },
+          ],
+          instructions: [
+            { step: 1, description: 'Mix dry ingredients.' },
+            { step: 2, description: 'Cook on medium heat until golden.' },
+          ],
+        },
+      });
+    expect(recipeRes.status).toBe(201);
+    expect(recipeRes.body.data.recipe.totalTime).toBe(25);
+    expect(recipeRes.body.data.recipe.ingredients).toHaveLength(2);
+    expect(recipeRes.body.data.recipe.instructions).toHaveLength(2);
+
+    // Invalid recipe metadata (negative prep time) is rejected
+    const badRecipe = await request(app)
+      .post('/api/blogs')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        title: 'Bad Recipe',
+        description: 'Testing invalid recipe payload rejection.',
+        content: 'Content for invalid recipe test.',
+        publication: 'food',
+        category: 'desserts',
+        recipe: {
+          preparationTime: -5,
+        },
+      });
+    expect(badRecipe.status).toBe(400);
+  });
 });
