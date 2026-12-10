@@ -65,6 +65,38 @@ const blogSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    recipe: {
+      type: new mongoose.Schema(
+        {
+          preparationTime: { type: Number, min: 0 },
+          cookingTime: { type: Number, min: 0 },
+          totalTime: { type: Number, min: 0 },
+          servings: { type: Number, min: 1 },
+          difficulty: {
+            type: String,
+            enum: ['easy', 'medium', 'hard'],
+            lowercase: true,
+            trim: true,
+          },
+          ingredients: [
+            {
+              _id: false,
+              name: { type: String, required: true, trim: true },
+              quantity: { type: String, trim: true, default: '' },
+            },
+          ],
+          instructions: [
+            {
+              _id: false,
+              step: { type: Number, required: true, min: 1 },
+              description: { type: String, required: true, trim: true },
+            },
+          ],
+        },
+        { _id: false }
+      ),
+      default: undefined,
+    },
   },
   {
     timestamps: true,

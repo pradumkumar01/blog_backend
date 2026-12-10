@@ -1,9 +1,5 @@
 const Joi = require('joi');
-const {
-  PUBLICATION_SLUGS,
-  isValidCategoryForPublication,
-  normalizeSlug,
-} = require('../config/publications');
+const { PUBLICATION_SLUGS } = require('../config/publications');
 
 const objectIdPattern = /^[0-9a-fA-F]{24}$/;
 
@@ -23,6 +19,60 @@ const publicationField = Joi.string()
     'any.required': 'Publication is required',
   });
 
+const recipeObjectSchema = Joi.object({
+  preparationTime: Joi.number().integer().min(0).max(1440).optional(),
+  cookingTime: Joi.number().integer().min(0).max(1440).optional(),
+  totalTime: Joi.number().integer().min(0).max(2880).optional(),
+  servings: Joi.number().integer().min(1).max(100).optional(),
+  difficulty: Joi.string().trim().lowercase().valid('easy', 'medium', 'hard').optional(),
+  ingredients: Joi.array()
+    .items(
+      Joi.object({
+        name: Joi.string().trim().min(1).max(150).required(),
+        quantity: Joi.string().trim().max(80).allow('').optional(),
+      })
+    )
+    .max(100)
+    .optional(),
+  instructions: Joi.array()
+    .items(
+      Joi.object({
+        step: Joi.number().integer().min(1).optional(),
+        description: Joi.string().trim().min(1).max(2000).required(),
+      })
+    )
+    .max(100)
+    .optional(),
+});
+
+const recipeField = Joi.alternatives()
+  .try(
+    recipeObjectSchema,
+    Joi.string()
+      .trim()
+      .allow('')
+      .custom((value, helpers) => {
+        if (!value) return undefined;
+        let parsed;
+        try {
+          parsed = JSON.parse(value);
+        } catch {
+          return helpers.message('Recipe must be a valid JSON object');
+        }
+        if (parsed === null) return null;
+        const { error, value: validated } = recipeObjectSchema.validate(parsed, {
+          abortEarly: false,
+          stripUnknown: true,
+        });
+        if (error) {
+          return helpers.message(error.details.map((d) => d.message).join(', '));
+        }
+        return validated;
+      }),
+    Joi.valid(null)
+  )
+  .optional();
+
 const createBlogSchema = Joi.object({
   title: Joi.string().trim().min(3).max(200).required().messages({
     'string.min': 'Title must be at least 3 characters',
@@ -41,20 +91,15 @@ const createBlogSchema = Joi.object({
   category: Joi.string()
     .trim()
     .lowercase()
+    .min(2)
+    .max(60)
     .required()
-    .custom((value, helpers) => {
-      const pub = helpers.state.ancestors[0]?.publication;
-      if (pub && !isValidCategoryForPublication(pub, value)) {
-        return helpers.message(
-          `Category '${normalizeSlug(value)}' is not valid for publication '${normalizeSlug(pub)}'`
-        );
-      }
-      return normalizeSlug(value);
-    })
     .messages({
       'any.required': 'Category is required',
+      'string.min': 'Category must be at least 2 characters',
     }),
   tags: tagsField,
+  recipe: recipeField,
 });
 
 const updateBlogSchema = Joi.object({
@@ -64,6 +109,7 @@ const updateBlogSchema = Joi.object({
   publication: publicationField.optional(),
   category: Joi.string().trim().lowercase().min(2).max(50).optional(),
   tags: tagsField,
+  recipe: recipeField,
 });
 
 const listBlogsQuerySchema = Joi.object({
