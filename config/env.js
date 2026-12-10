@@ -13,6 +13,7 @@ const envSchema = Joi.object({
   CORS_ORIGIN: Joi.string().default('*'),
   STORAGE_PROVIDER: Joi.string().valid('local', 'cloudinary').default('local'),
   MAX_FILE_SIZE_MB: Joi.number().positive().max(20).default(5),
+  READING_WPM: Joi.number().integer().min(50).max(1000).default(200),
   CLOUDINARY_CLOUD_NAME: Joi.string().when('STORAGE_PROVIDER', {
     is: 'cloudinary',
     then: Joi.required(),

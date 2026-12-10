@@ -25,6 +25,9 @@ describe('Likes & Comments API', () => {
       .send({
         title: 'Likeable Blog Post',
         description: 'Testing atomic like and unlike operations.',
+        content: 'Full content for like and unlike testing.',
+        publication: 'tech',
+        category: 'node-js',
       });
     const blogId = blogRes.body.data._id;
 
@@ -76,6 +79,9 @@ describe('Likes & Comments API', () => {
       .send({
         title: 'Blog For Comments',
         description: 'Testing full comment CRUD and moderation.',
+        content: 'Full content for comment system testing.',
+        publication: 'food',
+        category: 'recipes',
       });
     const blogId = blogRes.body.data._id;
 

@@ -123,10 +123,31 @@ const getUserById = async (req, res, next) => {
   }
 };
 
+/**
+ * PATCH /api/users/:id/publications
+ * Admin-only: assigns allowed publications for an author (empty array = all publications allowed).
+ */
+const updateAssignedPublications = async (req, res, next) => {
+  try {
+    const user = await User.findByIdAndUpdate(
+      req.params.id,
+      { assignedPublications: req.body.assignedPublications },
+      { returnDocument: 'after', runValidators: true }
+    );
+    if (!user) {
+      return next(new AppError('User not found', 404));
+    }
+    return sendSuccess(res, 200, 'Assigned publications updated successfully', user);
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports = {
   getProfile,
   updateProfile,
   changePassword,
   getAllUsers,
   getUserById,
+  updateAssignedPublications,
 };

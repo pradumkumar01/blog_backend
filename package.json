@@ -7,7 +7,9 @@
     "test": "jest --forceExit",
     "test:watch": "jest --watch",
     "start": "node server.js",
-    "dev": "nodemon server.js"
+    "dev": "nodemon server.js",
+    "migrate:publications": "node migrations/migratePublications.js",
+    "migrate:publications:rollback": "node migrations/migratePublications.js --rollback"
   },
   "jest": {
     "runner": "jest-light-runner",

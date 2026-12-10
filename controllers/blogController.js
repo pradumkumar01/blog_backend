@@ -3,6 +3,12 @@ const Comment = require('../models/commentModel');
 const AppError = require('../utils/AppError');
 const { sendSuccess } = require('../utils/apiResponse');
 const { saveBlogImage, deleteBlogImage } = require('../utils/imageStorage');
+const { calculateReadingTime } = require('../utils/readingTime');
+const {
+  getPublication,
+  isValidCategoryForPublication,
+  normalizeSlug,
+} = require('../config/publications');
 
 const AUTHOR_POPULATE_FIELDS = 'name bio avatar role';
 
@@ -14,29 +20,50 @@ const normalizeTags = (tags) => {
   return [...new Set(rawList.map((t) => String(t).trim().toLowerCase()).filter(Boolean))];
 };
 
-const formatBlogWithLikeState = (blogDoc, currentUserId) => {
+const formatBlogResponse = (blogDoc, currentUserId) => {
   const blog = typeof blogDoc.toJSON === 'function' ? blogDoc.toJSON() : { ...blogDoc };
   const likesArray = Array.isArray(blog.likes) ? blog.likes : [];
   const isLiked = currentUserId
     ? likesArray.some((id) => id.toString() === currentUserId.toString())
     : false;
   delete blog.likes;
+
+  const readingTime = calculateReadingTime(blog.content || blog.description);
+  const publicationInfo = getPublication(blog.publication);
+
   return {
     ...blog,
+    publicationInfo,
+    readingTime,
     totalLikes: blog.likesCount ?? likesArray.length,
     isLiked,
   };
 };
 
+const ensureAuthorPublicationPermission = (user, publicationSlug) => {
+  if (user.role === 'admin') return;
+  if (
+    Array.isArray(user.assignedPublications) &&
+    user.assignedPublications.length > 0 &&
+    !user.assignedPublications.includes(publicationSlug)
+  ) {
+    throw new AppError(
+      `You are not assigned to publish in the '${publicationSlug}' publication`,
+      403
+    );
+  }
+};
+
 /**
  * GET /api/blogs
- * Lists blogs with pagination, search, filtering, and sorting.
+ * Lists blogs with publication isolation, pagination, search, filtering, and sorting.
  */
 const getAllBlogs = async (req, res, next) => {
   try {
     const {
       page = 1,
       limit = 10,
+      publication,
       search,
       category,
       author,
@@ -48,13 +75,21 @@ const getAllBlogs = async (req, res, next) => {
     const limitNum = Number(limit);
     const filter = {};
 
+    if (publication) {
+      filter.publication = normalizeSlug(publication);
+    }
+
     if (search) {
       const safeRegex = new RegExp(escapeRegex(search), 'i');
-      filter.$or = [{ title: safeRegex }, { description: safeRegex }];
+      filter.$or = [
+        { title: safeRegex },
+        { description: safeRegex },
+        { content: safeRegex },
+      ];
     }
 
     if (category) {
-      filter.category = category.toLowerCase();
+      filter.category = normalizeSlug(category);
     }
 
     if (author) {
@@ -88,9 +123,9 @@ const getAllBlogs = async (req, res, next) => {
 
     const totalPages = Math.ceil(totalBlogs / limitNum) || 0;
     const currentUserId = req.user?._id;
-    const formattedBlogs = blogs.map((b) => formatBlogWithLikeState(b, currentUserId));
+    const formattedBlogs = blogs.map((b) => formatBlogResponse(b, currentUserId));
 
-    return sendSuccess(res, 200, 'Blogs fetched successfully', formattedBlogs, {
+    return sendSuccess(res, 200, 'Blogs fetched successfully', formattedBlogs, null, {
       totalBlogs,
       currentPage: pageNum,
       totalPages,
@@ -105,7 +140,8 @@ const getAllBlogs = async (req, res, next) => {
 
 /**
  * GET /api/blogs/:id
- * Fetches a single blog by ID with populated author and like status.
+ * Fetches a single blog with publication info, reading time, like status,
+ * and related articles strictly isolated to the same publication.
  */
 const getSingleBlog = async (req, res, next) => {
   try {
@@ -114,8 +150,41 @@ const getSingleBlog = async (req, res, next) => {
       return next(new AppError('Blog not found', 404));
     }
 
-    const formatted = formatBlogWithLikeState(blog, req.user?._id);
-    return sendSuccess(res, 200, 'Blog fetched successfully', formatted);
+    const relatedFilter = {
+      publication: blog.publication,
+      _id: { $ne: blog._id },
+    };
+
+    const relatedOr = [{ category: blog.category }];
+    if (Array.isArray(blog.tags) && blog.tags.length > 0) {
+      relatedOr.push({ tags: { $in: blog.tags } });
+    }
+
+    let relatedDocs = await Blog.find({ ...relatedFilter, $or: relatedOr })
+      .populate('author', AUTHOR_POPULATE_FIELDS)
+      .sort({ createdAt: -1 })
+      .limit(4);
+
+    if (relatedDocs.length < 4) {
+      const excludeIds = [blog._id, ...relatedDocs.map((d) => d._id)];
+      const fallbackDocs = await Blog.find({
+        publication: blog.publication,
+        _id: { $nin: excludeIds },
+      })
+        .populate('author', AUTHOR_POPULATE_FIELDS)
+        .sort({ createdAt: -1 })
+        .limit(4 - relatedDocs.length);
+      relatedDocs = [...relatedDocs, ...fallbackDocs];
+    }
+
+    const currentUserId = req.user?._id;
+    const formatted = formatBlogResponse(blog, currentUserId);
+    const relatedArticles = relatedDocs.map((doc) => formatBlogResponse(doc, currentUserId));
+
+    return sendSuccess(res, 200, 'Blog fetched successfully', {
+      ...formatted,
+      relatedArticles,
+    });
   } catch (error) {
     return next(error);
   }
@@ -123,11 +192,14 @@ const getSingleBlog = async (req, res, next) => {
 
 /**
  * POST /api/blogs
- * Creates a new blog owned by the authenticated user.
+ * Creates a new blog owned by the authenticated user within a valid publication.
  */
 const createBlog = async (req, res, next) => {
   try {
-    const { title, description, category, tags } = req.body;
+    const { title, description, content, publication, category, tags } = req.body;
+    const normalizedPub = normalizeSlug(publication);
+
+    ensureAuthorPublicationPermission(req.user, normalizedPub);
 
     let imageData = { url: '', publicId: '' };
     if (req.file) {
@@ -139,10 +211,12 @@ const createBlog = async (req, res, next) => {
       blog = await Blog.create({
         title,
         description,
+        content,
         author: req.user._id,
+        publication: normalizedPub,
         image: imageData.url,
         imagePublicId: imageData.publicId,
-        category: category || 'general',
+        category: normalizeSlug(category),
         tags: normalizeTags(tags),
       });
     } catch (dbErr) {
@@ -158,7 +232,7 @@ const createBlog = async (req, res, next) => {
       res,
       201,
       'Blog created successfully',
-      formatBlogWithLikeState(blog, req.user._id)
+      formatBlogResponse(blog, req.user._id)
     );
   } catch (error) {
     return next(error);
@@ -167,7 +241,7 @@ const createBlog = async (req, res, next) => {
 
 /**
  * PUT /api/blogs/:id
- * Updates an existing blog (owner or admin only), replacing image if a new one is uploaded.
+ * Updates an existing blog (owner or admin only), enforcing publication-category consistency.
  */
 const updateBlog = async (req, res, next) => {
   try {
@@ -182,15 +256,37 @@ const updateBlog = async (req, res, next) => {
       return next(new AppError('You do not have permission to update this blog', 403));
     }
 
-    const { title, description, category, tags } = req.body;
+    const { title, description, content, publication, category, tags } = req.body;
     const hasBodyUpdates =
       title !== undefined ||
       description !== undefined ||
+      content !== undefined ||
+      publication !== undefined ||
       category !== undefined ||
       tags !== undefined;
 
     if (!hasBodyUpdates && !req.file) {
       return next(new AppError('Please provide at least one field or image to update', 400));
+    }
+
+    const effectivePublication =
+      publication !== undefined ? normalizeSlug(publication) : blog.publication;
+    const effectiveCategory =
+      category !== undefined ? normalizeSlug(category) : blog.category;
+
+    if (publication !== undefined) {
+      ensureAuthorPublicationPermission(req.user, effectivePublication);
+    }
+
+    if (!isValidCategoryForPublication(effectivePublication, effectiveCategory)) {
+      return next(
+        new AppError('Validation failed', 400, [
+          {
+            field: 'category',
+            message: `Category '${effectiveCategory}' is not valid for publication '${effectivePublication}'`,
+          },
+        ])
+      );
     }
 
     let newlyUploaded = null;
@@ -203,7 +299,9 @@ const updateBlog = async (req, res, next) => {
 
     if (title !== undefined) blog.title = title;
     if (description !== undefined) blog.description = description;
-    if (category !== undefined) blog.category = category;
+    if (content !== undefined) blog.content = content;
+    blog.publication = effectivePublication;
+    blog.category = effectiveCategory;
     if (tags !== undefined) blog.tags = normalizeTags(tags);
 
     try {
@@ -224,7 +322,7 @@ const updateBlog = async (req, res, next) => {
       res,
       200,
       'Blog updated successfully',
-      formatBlogWithLikeState(blog, req.user._id)
+      formatBlogResponse(blog, req.user._id)
     );
   } catch (error) {
     return next(error);

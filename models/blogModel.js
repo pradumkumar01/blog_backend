@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { PUBLICATION_SLUGS } = require('../config/publications');
 
 const blogSchema = new mongoose.Schema(
   {
@@ -15,11 +16,25 @@ const blogSchema = new mongoose.Schema(
       trim: true,
       minlength: [10, 'Description must be at least 10 characters'],
     },
+    content: {
+      type: String,
+      default: '',
+      trim: true,
+    },
     author: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       required: [true, 'Author is required'],
-      index: true,
+    },
+    publication: {
+      type: String,
+      required: [true, 'Publication is required'],
+      enum: {
+        values: PUBLICATION_SLUGS,
+        message: `Publication must be one of: ${PUBLICATION_SLUGS.join(', ')}`,
+      },
+      lowercase: true,
+      trim: true,
     },
     image: {
       type: String,
@@ -32,15 +47,13 @@ const blogSchema = new mongoose.Schema(
     },
     category: {
       type: String,
-      default: 'general',
+      required: [true, 'Category is required'],
       lowercase: true,
       trim: true,
-      index: true,
     },
     tags: {
       type: [String],
       default: [],
-      index: true,
     },
     likes: [
       {
@@ -51,7 +64,6 @@ const blogSchema = new mongoose.Schema(
     likesCount: {
       type: Number,
       default: 0,
-      index: true,
     },
   },
   {
@@ -66,6 +78,12 @@ const blogSchema = new mongoose.Schema(
   }
 );
 
-blogSchema.index({ title: 'text', description: 'text' });
+// Query-driven compound indexes for multi-publication isolation, filtering, and sorting
+blogSchema.index({ publication: 1, createdAt: -1 });
+blogSchema.index({ publication: 1, category: 1, createdAt: -1 });
+blogSchema.index({ publication: 1, tags: 1 });
+blogSchema.index({ publication: 1, likesCount: -1, createdAt: -1 });
+blogSchema.index({ author: 1, createdAt: -1 });
+blogSchema.index({ title: 'text', description: 'text', content: 'text' });
 
 module.exports = mongoose.model('Blog', blogSchema);
