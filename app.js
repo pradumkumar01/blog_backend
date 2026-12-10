@@ -8,6 +8,7 @@ const { sendSuccess } = require('./utils/apiResponse');
 
 const authRoutes = require('./routes/authRoutes');
 const userRoutes = require('./routes/userRoutes');
+const publicationRoutes = require('./routes/publicationRoutes');
 const blogRoutes = require('./routes/blogRoutes');
 const { commentRouter } = require('./routes/commentRoutes');
 
@@ -67,6 +68,7 @@ app.get('/api/health', (_req, res) => {
 // API Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
+app.use('/api/publications', publicationRoutes);
 app.use('/api/blogs', blogRoutes);
 app.use('/api/comments', commentRouter);
 

@@ -1,4 +1,5 @@
 const Joi = require('joi');
+const { PUBLICATION_SLUGS } = require('../config/publications');
 
 const registerSchema = Joi.object({
   name: Joi.string().trim().min(2).max(60).required().messages({
@@ -55,9 +56,17 @@ const changePasswordSchema = Joi.object({
     }),
 });
 
+const assignPublicationsSchema = Joi.object({
+  assignedPublications: Joi.array()
+    .items(Joi.string().trim().lowercase().valid(...PUBLICATION_SLUGS))
+    .unique()
+    .required(),
+});
+
 module.exports = {
   registerSchema,
   loginSchema,
   updateProfileSchema,
   changePasswordSchema,
+  assignPublicationsSchema,
 };

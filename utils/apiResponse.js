@@ -1,7 +1,14 @@
 /**
  * Standardized API success response helper.
  */
-const sendSuccess = (res, statusCode = 200, message = 'Success', data = null, meta = null) => {
+const sendSuccess = (
+  res,
+  statusCode = 200,
+  message = 'Success',
+  data = null,
+  meta = null,
+  pagination = null
+) => {
   const payload = {
     success: true,
     message,
@@ -13,6 +20,10 @@ const sendSuccess = (res, statusCode = 200, message = 'Success', data = null, me
 
   if (meta !== null && meta !== undefined) {
     payload.meta = meta;
+  }
+
+  if (pagination !== null && pagination !== undefined) {
+    payload.pagination = pagination;
   }
 
   return res.status(statusCode).json(payload);

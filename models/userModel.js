@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const { PUBLICATION_SLUGS } = require('../config/publications');
 
 const userSchema = new mongoose.Schema(
   {
@@ -28,6 +29,11 @@ const userSchema = new mongoose.Schema(
       type: String,
       enum: ['user', 'admin'],
       default: 'user',
+    },
+    assignedPublications: {
+      type: [String],
+      enum: PUBLICATION_SLUGS,
+      default: [],
     },
     bio: {
       type: String,

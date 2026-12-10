@@ -30,6 +30,9 @@ describe('Blog CRUD, Pagination, Search, Filtering & Image Upload', () => {
     const unauthCreate = await request(app).post('/api/blogs').send({
       title: 'Test Blog Title',
       description: 'This is a valid description for testing.',
+      content: 'Full article content for testing unauthenticated access.',
+      publication: 'tech',
+      category: 'node-js',
     });
     expect(unauthCreate.status).toBe(401);
 
@@ -47,7 +50,9 @@ describe('Blog CRUD, Pagination, Search, Filtering & Image Upload', () => {
       .send({
         title: 'Production Node.js Architecture',
         description: 'Building scalable Express and MongoDB applications.',
-        category: 'technology',
+        content: 'Detailed architectural patterns for Express 5 and Mongoose applications.',
+        publication: 'tech',
+        category: 'node-js',
         tags: ['nodejs', 'express'],
       });
 
@@ -55,12 +60,16 @@ describe('Blog CRUD, Pagination, Search, Filtering & Image Upload', () => {
     expect(createRes.body.data.author.name).toBe('Owner User');
     expect(createRes.body.data.author.email).toBeUndefined();
     expect(createRes.body.data.likes).toBeUndefined();
+    expect(createRes.body.data.publication).toBe('tech');
+    expect(createRes.body.data.readingTime).toBeDefined();
     const blogId = createRes.body.data._id;
 
     // Fetch single blog
     const getRes = await request(app).get(`/api/blogs/${blogId}`);
     expect(getRes.status).toBe(200);
     expect(getRes.body.data.title).toBe('Production Node.js Architecture');
+    expect(getRes.body.data.publicationInfo.slug).toBe('tech');
+    expect(Array.isArray(getRes.body.data.relatedArticles)).toBe(true);
 
     // Invalid MongoDB ID returns 400
     const badIdRes = await request(app).get('/api/blogs/not-a-valid-id');
@@ -109,6 +118,9 @@ describe('Blog CRUD, Pagination, Search, Filtering & Image Upload', () => {
       .send({
         title: 'User Blog Post',
         description: 'Some detailed blog content for admin moderation.',
+        content: 'Full article content for admin moderation test.',
+        publication: 'tech',
+        category: 'react-js',
       });
     const blogId = createRes.body.data._id;
 
@@ -136,7 +148,7 @@ describe('Blog CRUD, Pagination, Search, Filtering & Image Upload', () => {
     expect(adminDelete.status).toBe(200);
   });
 
-  it('supports pagination, search, category, author, tags, and sorting', async () => {
+  it('supports pagination, publication, search, category, author, tags, and sorting', async () => {
     const author1 = await createAndLoginUser({ email: 'a1@example.com' });
     const author2 = await createAndLoginUser({ email: 'a2@example.com' });
 
@@ -146,7 +158,9 @@ describe('Blog CRUD, Pagination, Search, Filtering & Image Upload', () => {
       .send({
         title: 'Flutter State Management',
         description: 'Deep dive into Riverpod and Bloc in Flutter.',
-        category: 'technology',
+        content: 'Full guide on Flutter state management.',
+        publication: 'tech',
+        category: 'flutter',
         tags: ['flutter', 'mobile'],
       });
 
@@ -156,7 +170,9 @@ describe('Blog CRUD, Pagination, Search, Filtering & Image Upload', () => {
       .send({
         title: 'Healthy Morning Routine',
         description: 'Tips for better sleep and nutrition.',
-        category: 'lifestyle',
+        content: 'Mindful morning practices for daily wellness.',
+        publication: 'yoga',
+        category: 'wellness',
         tags: ['health'],
       });
 
@@ -166,16 +182,18 @@ describe('Blog CRUD, Pagination, Search, Filtering & Image Upload', () => {
       .send({
         title: 'Flutter Animations Guide',
         description: 'Smooth 60fps animations for Flutter apps.',
-        category: 'technology',
+        content: 'Using implicit and explicit animations in Flutter.',
+        publication: 'tech',
+        category: 'flutter',
         tags: ['flutter', 'ui'],
       });
 
     const searchRes = await request(app).get(
-      '/api/blogs?page=1&limit=1&search=flutter&category=technology&sort=newest'
+      '/api/blogs?page=1&limit=1&publication=tech&search=flutter&category=flutter&sort=newest'
     );
     expect(searchRes.status).toBe(200);
     expect(searchRes.body.data.length).toBe(1);
-    expect(searchRes.body.meta).toEqual({
+    expect(searchRes.body.pagination).toEqual({
       totalBlogs: 2,
       currentPage: 1,
       totalPages: 2,
@@ -185,14 +203,14 @@ describe('Blog CRUD, Pagination, Search, Filtering & Image Upload', () => {
     });
 
     const authorFilterRes = await request(app).get(
-      `/api/blogs?author=${author2.user._id}&tags=health`
+      `/api/blogs?publication=yoga&author=${author2.user._id}&tags=health`
     );
     expect(authorFilterRes.status).toBe(200);
     expect(authorFilterRes.body.data.length).toBe(1);
     expect(authorFilterRes.body.data[0].title).toBe('Healthy Morning Routine');
   });
 
-  it('uploads valid image files and rejects invalid file types', async () => {
+  it('uploads valid image files, rejects invalid/spoofed files, and replaces old images', async () => {
     const owner = await createAndLoginUser({ email: 'imguser@example.com' });
     const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -201,7 +219,9 @@ describe('Blog CRUD, Pagination, Search, Filtering & Image Upload', () => {
       .set('Authorization', `Bearer ${owner.token}`)
       .field('title', 'Blog With Image')
       .field('description', 'Testing multipart image upload for blog post.')
-      .field('category', 'tech')
+      .field('content', 'Full content for multipart image upload test.')
+      .field('publication', 'tech')
+      .field('category', 'node-js')
       .field('tags', 'upload,test')
       .attach('image', fakePng, { filename: 'cover.png', contentType: 'image/png' });
 
@@ -213,6 +233,9 @@ describe('Blog CRUD, Pagination, Search, Filtering & Image Upload', () => {
       .set('Authorization', `Bearer ${owner.token}`)
       .field('title', 'Invalid File Blog')
       .field('description', 'Should fail because text file is not an image.')
+      .field('content', 'Full content for invalid file test.')
+      .field('publication', 'tech')
+      .field('category', 'node-js')
       .attach('image', Buffer.from('hello world'), {
         filename: 'notes.txt',
         contentType: 'text/plain',
@@ -227,6 +250,9 @@ describe('Blog CRUD, Pagination, Search, Filtering & Image Upload', () => {
       .set('Authorization', `Bearer ${owner.token}`)
       .field('title', 'Spoofed Image Blog')
       .field('description', 'Should fail signature verification.')
+      .field('content', 'Full content for spoofed image test.')
+      .field('publication', 'tech')
+      .field('category', 'node-js')
       .attach('image', Buffer.from('<script>alert(1)</script>'), {
         filename: 'evil.png',
         contentType: 'image/png',
@@ -254,8 +280,8 @@ describe('Blog CRUD, Pagination, Search, Filtering & Image Upload', () => {
     const outOfRange = await request(app).get('/api/blogs?page=99&limit=10');
     expect(outOfRange.status).toBe(200);
     expect(outOfRange.body.data).toEqual([]);
-    expect(outOfRange.body.meta.hasNextPage).toBe(false);
-    expect(outOfRange.body.meta.hasPreviousPage).toBe(true);
+    expect(outOfRange.body.pagination.hasNextPage).toBe(false);
+    expect(outOfRange.body.pagination.hasPreviousPage).toBe(true);
 
     const invalidPage = await request(app).get('/api/blogs?page=0');
     expect(invalidPage.status).toBe(400);
